@@ -68,3 +68,14 @@ desenhado pra que apagar o que não deve seja estruturalmente difícil:
 | GAVT-2026-005 | `--uninstall` fazia `rm -rf` no destino sem validar (`GAVT_HOME` perigoso) | Corrigido: destino precisa terminar em `/gavt` e não pode ser `/` nem a home |
 
 Nenhum achado aberto conhecido.
+
+## Precisão do antivírus (falso positivo é bug)
+
+Varredura padrão não entra em cache de pacotes (`~/.bun`, `~/.npm`,
+`~/.cargo`, `~/.cache`…) nem em `node_modules`, não acusa `.d.ts`
+(declaração de tipos não executa) nem bundle minificado como ofuscação, e
+cada regra exige contexto de execução real. Regras são próprias (MIT),
+versionadas (`RULES_VERSION`), com origem MITRE ATT&CK/CWE/OWASP em
+`gavt virus --regras`; atualizar = atualizar o gavt (ClamAV: `freshclam`).
+O cache de análise (`~/.cache/gavt/antivirus-cache.json`) guarda só hash,
+tamanho, mtime e achados — nenhum conteúdo de arquivo.

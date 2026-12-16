@@ -16,6 +16,13 @@
 // são cortados e segredos longos são ocultados — o relatório não vaza token.
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
+
+// Versão das regras: sobe a cada mudança de regra/allowlist. As regras são
+// próprias do gavt (MIT), inspiradas em referências abertas — MITRE ATT&CK,
+// CWE e guias OWASP — sem copiar assinaturas de ninguém. Atualizar = atualizar
+// o gavt (regras vêm no pacote); assinaturas do ClamAV atualizam via freshclam.
+export const RULES_VERSION = '2026.12.16';
 
 export const CODE_EXT = new Set(['.sh', '.bash', '.zsh', '.py', '.js', '.mjs', '.cjs', '.ts',
   '.ps1', '.bat', '.cmd', '.vbs', '.rb', '.pl', '.php', '.lua', '.desktop', '.service']);
@@ -52,7 +59,10 @@ export const RULES = [
   // --- roubo de credencial / exfiltração ---
   { id: 'credencial', categoria: 'roubo', pontos: 30, titulo: 'lê credencial/chave',
     motivo: 'lê chave privada, senha ou token — material de roubo de conta',
-    padrao: /(cat|readFile|open|type|Get-Content|cp|copy)\b[^|]*(id_rsa|id_ed25519|\.aws\/credentials|\.env\b|Login Data|Cookies|\/etc\/shadow|key4\.db|logins\.json|wallet\.dat)/i },
+    // Exige leitura de verdade (cat/readFile/open/cp/type-comando) de um
+    // arquivo sensível de verdade. "type CookieSameSite" (declaração TS)
+    // NÃO é leitura de cookie — falso positivo real corrigido.
+    padrao: /(?:\bcat\s+|\breadFile(?:Sync)?\s*\(|\bopen\s*\(|\bGet-Content\s+|\bcp\s+|\bcopy\s+|(?:^|[;&|]\s*)type\s+)[^|;\n]*(?:id_rsa(?!\.pub)|id_ed25519(?!\.pub)|id_ecdsa(?!\.pub)|\.aws[/\\]credentials|(?:^|[/\\'"\s])\.env(?:\.[a-z]+)?(?=['"\s]|$)|Login Data|[/\\]Cookies(?=['"\s]|$)|\/etc\/shadow|key4\.db|logins\.json|wallet\.dat)/i },
   { id: 'roubo-ferramenta', categoria: 'roubo', pontos: 40, titulo: 'ferramenta de roubo conhecida',
     motivo: 'nome de ferramenta usada pra roubar senha da memória/sistema',
     padrao: /\b(mimikatz|sekurlsa|lsass|procdump|gsecdump|pwdump)\b/i },
@@ -88,7 +98,10 @@ export const RULES = [
     padrao: /\brm\s+-[a-z]*r[a-z]*f?\s+(\/|~|\$HOME|\/\*|--no-preserve-root)|\bmkfs(\.\w+)?\s|\bdd\s+[^|]*of=\/dev\/|vssadmin\s+delete\s+shadows|format\s+[a-z]:/i },
   { id: 'ransomware', categoria: 'destruicao', pontos: 35, titulo: 'criptografa arquivos / resgate',
     motivo: 'trava seus arquivos pra cobrar resgate',
-    padrao: /(encrypt|criptograf)[^|]*(arquivo|file|document|foto|home)|your files (have been|are) encrypted|pague[^|]*bitcoin|ransom/i },
+    // Exige ação sobre arquivos ou nota de resgate. Campo de API tipo
+    // "encryptedFieldsMap" / "createEncryptedCollection" (MongoDB) NÃO é
+    // ransomware — falso positivo real corrigido.
+    padrao: /(?:\bencrypt(?:s|ing)?\b[^|;\n]{0,60}\b(?:files?|documents?|photos?|arquivos?|documentos?|fotos?)\b|\b(?:files?|arquivos?)\b[^|;\n]{0,40}\bencrypt(?:ed|ing)?\b|your files (?:have been|are) encrypted|pague[^|]*bitcoin|ransom(?:ware| note)\b)/i },
 
   // --- privilégio / desligar defesa ---
   { id: 'desliga-defesa', categoria: 'privilegio', pontos: 28, titulo: 'desliga a defesa',
@@ -109,6 +122,35 @@ export const RULES = [
     motivo: 'se enfia dentro de outro processo pra se esconder',
     padrao: /LD_PRELOAD\s*=|ptrace\s*\(|process\s+hollowing|VirtualAllocEx|WriteProcessMemory/i },
 ];
+
+// Origem de cada regra: técnica pública que ela detecta. Referências abertas
+// (MITRE ATT&CK é gratuito; CWE é público) — os padrões são escritos pelo gavt.
+const ORIGENS = {
+  'eval': 'MITRE ATT&CK T1059.007 (JavaScript) · CWE-95',
+  'exec-shell': 'MITRE ATT&CK T1059 (Command and Scripting Interpreter) · CWE-78',
+  'powershell-enc': 'MITRE ATT&CK T1059.001 + T1027 (ofuscação)',
+  'download-exec': 'MITRE ATT&CK T1105 (Ingress Tool Transfer) + T1204',
+  'download-arquivo': 'MITRE ATT&CK T1105 (Ingress Tool Transfer)',
+  'reverse-shell': 'MITRE ATT&CK T1059 + T1071 (Application Layer Protocol)',
+  'socket-exec': 'MITRE ATT&CK T1071 + T1059',
+  'credencial': 'MITRE ATT&CK T1552.004 (Private Keys) + T1005',
+  'roubo-ferramenta': 'MITRE ATT&CK T1003.001 (LSASS Memory)',
+  'exfiltracao': 'MITRE ATT&CK T1048 / T1567 (Exfiltration Over Web Service)',
+  'ip-cru': 'MITRE ATT&CK T1071.001 (Web Protocols)',
+  'base64-gigante': 'MITRE ATT&CK T1027 (Obfuscated Files or Information)',
+  'decode-exec': 'MITRE ATT&CK T1140 (Deobfuscate/Decode) + T1027',
+  'ofuscacao-escapes': 'MITRE ATT&CK T1027 (Obfuscated Files or Information)',
+  'linha-minificada': 'MITRE ATT&CK T1027 (sinal fraco — nunca acusa sozinho em bundle)',
+  'persistencia': 'MITRE ATT&CK TA0003 (Persistence) · T1053 / T1547',
+  'destruicao': 'MITRE ATT&CK T1485 (Data Destruction)',
+  'ransomware': 'MITRE ATT&CK T1486 (Data Encrypted for Impact)',
+  'desliga-defesa': 'MITRE ATT&CK T1562.001 (Impair Defenses)',
+  'setuid': 'MITRE ATT&CK T1548.001 (Setuid and Setgid)',
+  'minerador': 'MITRE ATT&CK T1496 (Resource Hijacking)',
+  'esconde-rastro': 'MITRE ATT&CK T1070 (Indicator Removal)',
+  'injecao': 'MITRE ATT&CK T1055 (Process Injection)',
+};
+for (const r of RULES) r.origem = ORIGENS[r.id] ?? 'regra própria do gavt';
 
 // ALLOWLIST — padrões legítimos/precisos que o buscador reconhece.
 // efeito: 'suprime' (não acusa) ou 'reduz' (pontos pela metade, continua visível).
@@ -141,6 +183,18 @@ export const ALLOWLIST = [
     motivo: 'padrão perigoso em teste/doc costuma ser exemplo, não ataque',
     padrao: null, regras: null, caminho: /(^|\/)(test|tests|__tests__|fixtures?|docs?|examples?)(\/|$)|\.(md|txt)$/i },
 ];
+
+const ORIGENS_ALLOW = {
+  'comentario': 'semântica da linguagem: comentário não executa',
+  'data-uri': 'RFC 2397 (data URI) — uso legítimo comum',
+  'execfile-args': 'OWASP: evitar shell, passar argumentos em lista',
+  'leitura-config': 'prática comum (12-factor): config via ambiente',
+  'ssh-publico': 'OpenSSH: chave pública/config não são segredo',
+  'cron-leitura': 'man crontab/systemctl: -l/status são leitura',
+  'instalador-conhecido': 'padrão de instalador open source (GitHub) — reduz, não apaga',
+  'teste-ou-doc': 'contexto: exemplo em teste/doc não é ataque',
+};
+for (const a of ALLOWLIST) a.origem = ORIGENS_ALLOW[a.id] ?? 'regra própria do gavt';
 
 const COMBOS = [
   { id: 'combo-baixa-executa', pontos: 30, precisa: ['download'],
@@ -179,20 +233,47 @@ export function trechoSeguro(linha) {
     .slice(0, 120);
 }
 
+// .d.ts/.d.mts/.d.cts só declaram tipos — nada ali executa. Nunca acusar.
+export function isDeclarationFile(p) {
+  return /\.d\.(ts|mts|cts)$/i.test(p ?? '');
+}
+
+// Bundle/minificado (dist/, *.min.js, *.bundle.*, *.global.js) é código de
+// build: linha gigante/base64 ali é normal, não ofuscação maliciosa.
+export function isBundlePath(p) {
+  return /(^|\/)(dist|build|vendor)(\/|$)|\.min\.[a-z]+$|\.bundle\.[a-z]+$|\.global\.[a-z]+$/i.test(p ?? '');
+}
+const REGRAS_FRACAS_BUNDLE = new Set(['linha-minificada', 'base64-gigante', 'ofuscacao-escapes']);
+
 // Analisa texto linha a linha. Retorna score, veredito, achados e suprimidos.
 export function analyzeText(text, { path: filePath = '' } = {}) {
+  const linhas = String(text).split('\n');
+  if (isDeclarationFile(filePath)) {
+    return { path: filePath, score: 0, verdict: veredito(0), findings: [],
+      suppressed: [{ path: filePath, line: null, rule: null, allow: 'declaracao-tipos',
+        reason: 'arquivo .d.ts só declara tipos — nada executa' }],
+      lines: linhas.length, skipped: 'declaração de tipos (.d.ts) não executa' };
+  }
   const findings = [];
   const suppressed = [];
   const porRegra = new Map();
-  const categorias = new Set();
+  const categorias = new Set(); // só categorias com achado forte (combo preciso)
   const ehTesteDoc = ALLOWLIST.find((a) => a.id === 'teste-ou-doc').caminho.test(filePath);
+  const linhasLongas = linhas.filter((l) => l.length > 900).length;
+  const ehBundle = isBundlePath(filePath) || linhasLongas >= 3;
   let score = 0;
 
-  const linhas = String(text).split('\n');
   linhas.forEach((linha, i) => {
     if (!linha.trim()) return;
+    // Linha de declaração de tipo não executa (type/interface/declare).
+    if (/^\s*(export\s+)?(declare|type|interface)\b/.test(linha)) return;
     for (const regra of RULES) {
       if (!regra.padrao.test(linha)) continue;
+      if (ehBundle && REGRAS_FRACAS_BUNDLE.has(regra.id)) {
+        suppressed.push({ path: filePath, line: i + 1, rule: regra.id, allow: 'bundle-minificado',
+          reason: 'bundle/minificado: linha gigante e base64 são normais em build' });
+        continue;
+      }
       // allowlist da linha
       let efeito = null;
       for (const allow of ALLOWLIST) {
@@ -212,7 +293,9 @@ export function analyzeText(text, { path: filePath = '' } = {}) {
       const ja = porRegra.get(regra.id) ?? 0;
       porRegra.set(regra.id, ja + 1);
       if (ja < 3) score += pontos;
-      categorias.add(regra.categoria);
+      // Combo só com sinal forte: linha minificada (8) + exec qualquer num
+      // bundle não é "esconde + executa".
+      if (pontos >= 14) categorias.add(regra.categoria);
       findings.push({
         path: filePath, line: i + 1, rule: regra.id, categoria: regra.categoria,
         severity: severidade(pontos), points: pontos, source: 'antivirus',
@@ -244,6 +327,8 @@ const MAX_BYTES = 2 * 1024 * 1024;
 // Analisa um arquivo de código/script. Binário e segredo não são abertos aqui
 // (quem chama já filtra segredo; binário é detectado pelo byte nulo).
 export function analyzeFile(p, st = null) {
+  if (isDeclarationFile(p)) return { path: p, score: 0, verdict: veredito(0), findings: [],
+    suppressed: [], lines: 0, skipped: 'declaração de tipos (.d.ts) não executa' };
   const ext = path.extname(p).toLowerCase();
   let size = st?.size ?? null;
   if (size === null) { try { size = fs.statSync(p).size; } catch { return null; } }
@@ -254,5 +339,25 @@ export function analyzeFile(p, st = null) {
   const text = buf.toString('utf8');
   const temShebang = text.startsWith('#!');
   if (!CODE_EXT.has(ext) && !temShebang) return null;
-  return analyzeText(text, { path: p });
+  const r = analyzeText(text, { path: p });
+  r.hash = crypto.createHash('sha256').update(buf).digest('hex');
+  return r;
+}
+
+// Versão assíncrona pra varredura em paralelo (pool em virus.js).
+export async function analyzeFileAsync(p, st = null) {
+  if (isDeclarationFile(p)) return { path: p, score: 0, verdict: veredito(0), findings: [],
+    suppressed: [], lines: 0, skipped: 'declaração de tipos (.d.ts) não executa' };
+  const ext = path.extname(p).toLowerCase();
+  let size = st?.size ?? null;
+  if (size === null) { try { size = (await fs.promises.stat(p)).size; } catch { return null; } }
+  if (size > MAX_BYTES) return { path: p, score: 0, verdict: veredito(0), findings: [], suppressed: [], lines: 0, skipped: 'grande demais pra análise linha a linha (>2 MB)' };
+  let buf;
+  try { buf = await fs.promises.readFile(p); } catch { return null; }
+  if (buf.includes(0)) return null;
+  const text = buf.toString('utf8');
+  if (!CODE_EXT.has(ext) && !text.startsWith('#!')) return null;
+  const r = analyzeText(text, { path: p });
+  r.hash = crypto.createHash('sha256').update(buf).digest('hex');
+  return r;
 }

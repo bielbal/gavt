@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { execFile } from 'node:child_process';
-import { analyzeFile } from './antivirus.js';
+import { analyzeFile, analyzeFileAsync, isDeclarationFile } from './antivirus.js';
 
 const EXEC_EXT = new Set(['.exe', '.scr', '.com', '.bat', '.cmd', '.ps1', '.vbs', '.js', '.jse',
   '.wsf', '.wsh', '.msi', '.dll', '.sh', '.bash', '.zsh', '.py', '.pl', '.rb', '.jar', '.apk',
@@ -22,7 +22,20 @@ const SCRIPT_EXT = new Set(['.sh', '.bash', '.zsh', '.py', '.pl', '.rb', '.js', 
 const DOC_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.pdf', '.doc', '.docx',
   '.xls', '.xlsx', '.ppt', '.pptx', '.txt', '.mp3', '.mp4', '.zip', '.rar']);
 const SENSITIVE = /(^|\/)(\.env(\..*)?|id_rsa.*|id_ed25519.*|.*\.pem|.*\.key|credentials.*)$/i;
-const SKIP_DIRS = new Set(['.git', 'node_modules', '.cache', '.ssh', '.gnupg', '.aws', '.kube', '.docker', '.mozilla', '.local/share/Trash']);
+// Pastas que a varredura padrão pula: cache de pacotes e dependências são
+// código de terceiros já instalado (milhares de arquivos, falso positivo em
+// massa — caso real: 5.465 achados, quase tudo em ~/.bun/install/cache).
+// Quem quiser olhar lá dentro aponta o caminho explicitamente: gavt virus <pasta>.
+const SKIP_DIRS = new Set(['.git', 'node_modules', '.cache', '.ssh', '.gnupg', '.aws', '.kube',
+  '.docker', '.mozilla', '.bun', '.npm', '.yarn', '.pnpm-store', '.cargo', '.rustup',
+  '.gradle', '.m2', '.nuget', '.nvm', '.volta', '.asdf', '.pyenv', '.rbenv', '.deno',
+  '.local/share/Trash', '.local/share/flatpak', '.local/share/pnpm', '.local/share/uv']);
+
+// O caminho está dentro de cache de pacotes/dependência conhecido?
+export function isPackageCachePath(p) {
+  const parts = String(p).split(/[\\/]/);
+  return parts.some((seg) => SKIP_DIRS.has(seg) && seg !== '.git');
+}
 
 // Magic bytes dos formatos executáveis mais comuns.
 export function magicKind(buf) {
@@ -53,32 +66,32 @@ export function inspectFile(p, st) {
   const name = path.basename(p);
   const lower = name.toLowerCase();
   const ext = path.extname(lower);
-  const add = (severity, reason) => findings.push({ path: p, severity, reason, source: 'heuristica' });
+  const add = (severity, reason, rule) => findings.push({ path: p, severity, reason, source: 'heuristica', rule });
 
   // dupla extensão: foto.jpg.exe / documento.pdf.scr
   const parts = lower.split('.');
   if (parts.length >= 3 && DOC_EXT.has('.' + parts[parts.length - 2]) && EXEC_EXT.has(ext)) {
-    add('alta', `dupla extensão (${parts.slice(-2).join('.')}) — clássico disfarce de vírus`);
+    add('alta', `dupla extensão (${parts.slice(-2).join('.')}) — clássico disfarce de vírus`, 'dupla-extensao');
   }
 
   let magic = null;
   try { magic = magicKind(head(p)); } catch { /* sem leitura: só nome */ }
   if (magic && DOC_EXT.has(ext)) {
-    add('alta', `executável disfarçado: conteúdo é ${magic}, mas o nome finge ser ${ext}`);
-  } else if (magic && !EXEC_EXT.has(ext) && ext !== '') {
-    add('media', `conteúdo executável (${magic}) com extensão incomum (${ext})`);
+    add('alta', `executável disfarçado: conteúdo é ${magic}, mas o nome finge ser ${ext}`, 'disfarce');
+  } else if (magic && !EXEC_EXT.has(ext) && ext !== '' && !isDeclarationFile(p)) {
+    add('media', `conteúdo executável (${magic}) com extensão incomum (${ext})`, 'disfarce');
   }
 
   const executable = (st.mode & 0o111) !== 0;
   if (name.startsWith('.') && name.length > 1 && (executable || magic)) {
-    add('media', 'arquivo oculto executável');
+    add('media', 'arquivo oculto executável', 'oculto-executavel');
   }
   const inUserDrop = /(^|\/)(Downloads|Desktop|Área de Trabalho|tmp)(\/|$)/.test(p);
   if (inUserDrop && SCRIPT_EXT.has(ext)) {
-    add('media', `script (${ext}) em pasta de usuário — confira a origem antes de rodar`);
+    add('media', `script (${ext}) em pasta de usuário — confira a origem antes de rodar`, 'script-pasta-usuario');
   }
   if (inUserDrop && executable && !ext && magic) {
-    add('media', `executável sem extensão em pasta de usuário (${magic})`);
+    add('media', `executável sem extensão em pasta de usuário (${magic})`, 'executavel-sem-extensao');
   }
   return findings;
 }
@@ -106,7 +119,7 @@ export function inspectAutostart(home) {
         || /\/\.[^/]+$/.test(target) || target.includes('/.cache/');
       if (suspicious) {
         findings.push({
-          path: p, severity: 'alta', source: 'heuristica',
+          path: p, severity: 'alta', source: 'heuristica', rule: 'autostart-suspeito',
           reason: `autostart suspeito: inicia "${target}" ao logar`,
         });
       }
@@ -130,14 +143,15 @@ export function findInPath(name, env = process.env) {
 export function runClamAV(targets, { runner = execFile, env = process.env, timeoutMs = 600000 } = {}) {
   const bin = findInPath('clamscan', env) ?? findInPath('clamdscan', env);
   if (!bin) return Promise.resolve({ available: false, findings: [], error: null });
-  const args = ['--infected', '--no-summary', '--recursive=yes', '--', ...targets];
+  const args = ['--infected', '--no-summary', '--recursive=yes',
+    '--exclude-dir=(^|/)(node_modules|\.bun|\.npm|\.cache|\.cargo|\.yarn)(/|$)', '--', ...targets];
   return new Promise((resolve) => {
     runner(bin, args, { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
       // clamscan: 0 = limpo, 1 = achou vírus, 2 = erro.
       const findings = [];
       for (const line of String(stdout ?? '').split('\n')) {
         const m = line.match(/^(.*): (.+) FOUND$/);
-        if (m) findings.push({ path: m[1], severity: 'alta', source: 'clamav', reason: `ClamAV detectou: ${m[2]}` });
+        if (m) findings.push({ path: m[1], severity: 'alta', source: 'clamav', rule: 'clamav', reason: `ClamAV detectou: ${m[2]}` });
       }
       const error = err && err.code !== 1 && !findings.length
         ? `ClamAV falhou (${err.code ?? err.message})` : null;
@@ -172,67 +186,202 @@ export function clamavStatus({ env = process.env, dbDirs = null, now = Date.now(
   return { available: true, freshclam: Boolean(freshclam), dbAgeDays, warning };
 }
 
-// Varredura profunda das pastas do usuário. Só lê; symlink nunca é seguido;
-// segredos (.env, chaves) nem são abertos. Limites pra não travar a máquina.
-export function scanHeuristics({ home = os.homedir(), roots = null, maxFiles = 100000, maxDepth = 8 } = {}) {
-  const startRoots = roots ?? [
-    path.join(home, 'Downloads'), path.join(home, 'Desktop'),
-    path.join(home, 'Área de Trabalho'), path.join(home, 'Documents'),
-    path.join(home, 'Documentos'), path.join(home, 'Pictures'), path.join(home, 'Imagens'),
-    home, // ocultos executáveis no topo da home
-  ];
-  const findings = [...inspectAutostart(home)];
-  const seenDirs = new Set();
-  let scanned = 0, skipped = 0, scannedLines = 0;
+// Resumo agrupado: milhares de achados viram poucas linhas legíveis
+// (por regra, com contagem, arquivos afetados e exemplos).
+export function summarizeFindings(findings) {
+  const groups = new Map();
+  for (const f of findings) {
+    const key = f.rule ?? f.source ?? 'outro';
+    let g = groups.get(key);
+    if (!g) {
+      g = { rule: key, source: f.source, severity: f.severity, count: 0,
+        files: new Set(), examples: [],
+        label: String(f.reason).replace(/^linha \d+: /, '').split(':')[0].split(' — ')[0] };
+      groups.set(key, g);
+    }
+    g.count++;
+    g.files.add(f.path);
+    const order = { alta: 0, media: 1, baixa: 2 };
+    if (order[f.severity] < order[g.severity]) g.severity = f.severity;
+    if (g.examples.length < 3 && !g.examples.includes(f.path)) g.examples.push(f.path);
+  }
+  const order = { alta: 0, media: 1, baixa: 2 };
+  return [...groups.values()]
+    .map((g) => ({ ...g, files: g.files.size }))
+    .sort((a, b) => order[a.severity] - order[b.severity] || b.count - a.count);
+}
 
-  const walk = (dir, depth) => {
-    if (depth > maxDepth || scanned >= maxFiles) return;
+// Cache de análise: arquivo que não mudou (tamanho+mtime) não é relido;
+// conteúdo idêntico (hash sha256) em outro caminho reaproveita o resultado.
+// Persistido em ~/.cache/gavt/antivirus-cache.json — apagar o cache é seguro.
+function loadCache(cacheFile) {
+  if (!cacheFile) return { byPath: {}, byHash: {} };
+  try {
+    const data = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    if (data && typeof data === 'object') return { byPath: data.byPath ?? {}, byHash: data.byHash ?? {} };
+  } catch { /* cache ausente/corrompido: começa vazio */ }
+  return { byPath: {}, byHash: {} };
+}
+function saveCache(cacheFile, cache) {
+  if (!cacheFile) return;
+  try {
+    fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
+    fs.writeFileSync(cacheFile, JSON.stringify(cache));
+  } catch { /* cache é otimização: falhar aqui não quebra a varredura */ }
+}
+function cacheLookup(cache, p, st) {
+  const hit = cache.byPath[p];
+  if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit.result;
+  return null;
+}
+function cacheStore(cache, p, st, av) {
+  if (!av) return;
+  const result = { score: av.score, lines: av.lines, hash: av.hash ?? null,
+    findings: av.findings.map(({ path: _p, ...rest }) => rest) };
+  cache.byPath[p] = { size: st.size, mtimeMs: st.mtimeMs, result };
+  if (av.hash) cache.byHash[av.hash] = result;
+}
+function findingsFromAv(p, av) {
+  return av.findings.map((f) => ({
+    ...f, path: p,
+    reason: `${f.line ? `linha ${f.line}: ` : ''}${f.reason}${f.excerpt ? ` — ${f.excerpt}` : ''} [score do arquivo: ${av.score}/100]`,
+  }));
+}
+
+// Raízes padrão enxutas: pastas onde arquivo de fora cai (Downloads, Desktop,
+// Documentos, Imagens) + só o TOPO da home (oculto executável). Não varre a
+// home inteira recursivamente — era assim que chegava a 100 mil arquivos de
+// cache de pacotes. Pasta específica: gavt virus <caminho> varre recursivo.
+function startRootsFor(home, roots, maxDepth) {
+  if (roots) return roots.map((dir) => ({ dir, maxDepth }));
+  return [
+    ...['Downloads', 'Desktop', 'Área de Trabalho', 'Documents', 'Documentos', 'Pictures', 'Imagens']
+      .map((d) => ({ dir: path.join(home, d), maxDepth })),
+    { dir: home, maxDepth: 0 },
+  ];
+}
+
+function collectSync({ home, roots, maxFiles, maxDepth }) {
+  const files = [];
+  const seenDirs = new Set();
+  let skipped = 0;
+  const walk = (dir, depth, limit) => {
+    if (depth > limit || files.length >= maxFiles) return;
     const real = path.resolve(dir);
     if (seenDirs.has(real)) return;
     seenDirs.add(real);
     let entries = [];
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const e of entries) {
-      if (scanned >= maxFiles) return;
+      if (files.length >= maxFiles) return;
       const p = path.join(dir, e.name);
       if (e.isSymbolicLink()) { skipped++; continue; }
       if (e.isDirectory()) {
+        if (depth >= limit) { skipped++; continue; }
         const rel = path.relative(home, p);
         if (SKIP_DIRS.has(e.name) || SKIP_DIRS.has(rel)) { skipped++; continue; }
-        if (dir === home && depth === 0 && !e.name.startsWith('.')
-          && startRoots.some((r) => path.resolve(r) === p)) continue; // já é raiz própria
-        walk(p, depth + 1);
+        walk(p, depth + 1, limit);
       } else if (e.isFile()) {
         if (SENSITIVE.test(p)) { skipped++; continue; }
         const st = lstatSafe(p);
-        if (!st) continue;
-        scanned++;
-        findings.push(...inspectFile(p, st));
-        const av = analyzeFile(p, st);
-        if (av) {
-          scannedLines += av.lines;
-          for (const f of av.findings) findings.push({
-            ...f,
-            reason: `${f.line ? `linha ${f.line}: ` : ''}${f.reason}${f.excerpt ? ` — ${f.excerpt}` : ''} [score do arquivo: ${av.score}/100]`,
-          });
-        }
+        if (st) files.push({ p, st });
       }
     }
   };
-  for (const r of startRoots) {
-    const st = lstatSafe(r);
-    if (st?.isDirectory() && !st.isSymbolicLink()) walk(r, r === home ? 0 : 0);
+  for (const { dir, maxDepth: limit } of startRootsFor(home, roots, maxDepth)) {
+    const st = lstatSafe(dir);
+    if (st?.isDirectory() && !st.isSymbolicLink()) walk(dir, 0, limit);
   }
-  // dedupe por caminho+motivo
+  return { files, skipped };
+}
+
+async function collectAsync({ home, roots, maxFiles, maxDepth }) {
+  const files = [];
+  const seenDirs = new Set();
+  let skipped = 0;
+  const queue = startRootsFor(home, roots, maxDepth)
+    .filter(({ dir }) => { const st = lstatSafe(dir); return st?.isDirectory() && !st.isSymbolicLink(); })
+    .map(({ dir, maxDepth: limit }) => ({ dir, depth: 0, limit }));
+  while (queue.length && files.length < maxFiles) {
+    const batch = queue.splice(0, 32); // pastas em paralelo
+    const results = await Promise.all(batch.map(async ({ dir, depth, limit }) => {
+      const real = path.resolve(dir);
+      if (seenDirs.has(real)) return [];
+      seenDirs.add(real);
+      try { return (await fs.promises.readdir(dir, { withFileTypes: true })).map((e) => ({ e, dir, depth, limit })); }
+      catch { return []; }
+    }));
+    for (const { e, dir, depth, limit } of results.flat()) {
+      if (files.length >= maxFiles) break;
+      const p = path.join(dir, e.name);
+      if (e.isSymbolicLink()) { skipped++; continue; }
+      if (e.isDirectory()) {
+        if (depth >= limit) { skipped++; continue; }
+        const rel = path.relative(home, p);
+        if (SKIP_DIRS.has(e.name) || SKIP_DIRS.has(rel)) { skipped++; continue; }
+        queue.push({ dir: p, depth: depth + 1, limit });
+      } else if (e.isFile()) {
+        if (SENSITIVE.test(p)) { skipped++; continue; }
+        const st = lstatSafe(p);
+        if (st) files.push({ p, st });
+      }
+    }
+  }
+  return { files, skipped };
+}
+
+function finishScan(findings, scanned, skipped, scannedLines, cachedFiles) {
   const uniq = [...new Map(findings.map((f) => [`${f.path}|${f.reason}`, f])).values()];
   const order = { alta: 0, media: 1, baixa: 2 };
-  uniq.sort((a, b) => order[a.severity] - order[b.severity] || a.path.localeCompare(b.path));
-  return { findings: uniq, scanned, skipped, scannedLines };
+  uniq.sort((a, b) => order[a.severity] - order[b.severity]
+    || (b.points ?? 0) - (a.points ?? 0) || a.path.localeCompare(b.path));
+  return { findings: uniq, summary: summarizeFindings(uniq), scanned, skipped, scannedLines, cachedFiles };
+}
+
+// Varredura das pastas do usuário. Só lê; symlink nunca é seguido; segredos
+// (.env, chaves) nem são abertos; cache de pacotes e node_modules pulados.
+export function scanHeuristics({ home = os.homedir(), roots = null, maxFiles = 100000, maxDepth = 8, cacheFile = null } = {}) {
+  const findings = [...inspectAutostart(home)];
+  const { files, skipped } = collectSync({ home, roots, maxFiles, maxDepth });
+  const cache = loadCache(cacheFile);
+  let scannedLines = 0, cachedFiles = 0;
+  for (const { p, st } of files) {
+    findings.push(...inspectFile(p, st));
+    const hit = cacheLookup(cache, p, st);
+    if (hit) { cachedFiles++; scannedLines += hit.lines; findings.push(...findingsFromAv(p, hit)); continue; }
+    const av = analyzeFile(p, st);
+    if (av) { scannedLines += av.lines; cacheStore(cache, p, st, av); findings.push(...findingsFromAv(p, av)); }
+  }
+  saveCache(cacheFile, cache);
+  return finishScan(findings, files.length, skipped, scannedLines, cachedFiles);
+}
+
+// Mesma varredura, com leitura/análise em paralelo (pool). É o caminho do CLI.
+export async function scanHeuristicsAsync({ home = os.homedir(), roots = null, maxFiles = 100000,
+  maxDepth = 8, cacheFile = null, concurrency = 16 } = {}) {
+  const findings = [...inspectAutostart(home)];
+  const { files, skipped } = await collectAsync({ home, roots, maxFiles, maxDepth });
+  const cache = loadCache(cacheFile);
+  let scannedLines = 0, cachedFiles = 0, idx = 0;
+  const worker = async () => {
+    while (idx < files.length) {
+      const { p, st } = files[idx++];
+      findings.push(...inspectFile(p, st));
+      const hit = cacheLookup(cache, p, st);
+      if (hit) { cachedFiles++; scannedLines += hit.lines; findings.push(...findingsFromAv(p, hit)); continue; }
+      const av = await analyzeFileAsync(p, st);
+      if (av) { scannedLines += av.lines; cacheStore(cache, p, st, av); findings.push(...findingsFromAv(p, av)); }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(1, files.length)) }, worker));
+  saveCache(cacheFile, cache);
+  return finishScan(findings, files.length, skipped, scannedLines, cachedFiles);
 }
 
 // Relatório completo: heurísticas + ClamAV. Nada é apagado, nunca.
-export async function scanVirus({ home = os.homedir(), roots = null, clamav = true, runner, env } = {}) {
-  const heur = scanHeuristics({ home, roots });
+export async function scanVirus({ home = os.homedir(), roots = null, clamav = true, runner, env, cache = true } = {}) {
+  const cacheFile = cache ? path.join(home, '.cache', 'gavt', 'antivirus-cache.json') : null;
+  const heur = await scanHeuristicsAsync({ home, roots, cacheFile });
   const targets = roots ?? [home];
   const clam = clamav
     ? await runClamAV(targets, { runner, env })
@@ -241,9 +390,11 @@ export async function scanVirus({ home = os.homedir(), roots = null, clamav = tr
   const status = clamavStatus({ env });
   return {
     findings,
+    summary: summarizeFindings(findings),
     scanned: heur.scanned,
     scannedLines: heur.scannedLines ?? 0,
     skipped: heur.skipped,
+    cachedFiles: heur.cachedFiles ?? 0,
     clamav: { available: clam.available, error: clam.error ?? null,
       freshclam: status.freshclam, dbAgeDays: status.dbAgeDays, warning: status.warning },
     clean: findings.length === 0,

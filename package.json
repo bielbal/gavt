@@ -1,7 +1,7 @@
 {
   "name": "gavt",
-  "version": "0.3.1",
-  "description": "Limpe o PC e busque vírus com segurança — dry-run primeiro, nada sem o seu OK.",
+  "version": "0.3.2",
+  "description": "Limpe o PC e busque v\u00edrus com seguran\u00e7a \u2014 dry-run primeiro, nada sem o seu OK.",
   "type": "module",
   "bin": {
     "gavt": "bin/gavt.js"

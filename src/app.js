@@ -108,10 +108,12 @@ export function App({ onDone }) {
       h(Text, { color: 'gray' }, virus.clamav.available ? 'ClamAV usado na varredura.' : 'ClamAV não instalado — heurísticas + linha a linha (sudo apt install clamav).'),
       virus.clamav.warning ? h(Text, { color: 'yellow' }, `⚠ ${virus.clamav.warning}`) : null,
       h(Text, { color: 'gray' }, `${virus.scanned} arquivos · ${virus.scannedLines ?? 0} linhas de código analisadas`),
-      virus.findings.slice(0, 12).map((f) => h(Box, { key: f.path + f.reason, flexDirection: 'column' },
+      (virus.summary ?? []).slice(0, 6).map((g) => h(Text, { key: g.rule, color: g.severity === 'alta' ? 'red' : 'yellow' },
+        `  ${g.label} — ${g.count} em ${g.files} arquivo(s)`)),
+      virus.findings.slice(0, 8).map((f) => h(Box, { key: f.path + f.reason, flexDirection: 'column' },
         h(Text, { color: f.severity === 'alta' ? 'red' : 'yellow' }, `${f.severity === 'alta' ? '🛑' : '⚠'} [${f.severity}] ${f.path}`),
         h(Text, { color: 'gray' }, `    ${f.reason}`))),
-      virus.findings.length > 12 ? h(Text, { color: 'gray' }, `… e mais ${virus.findings.length - 12} (rode gavt virus pra lista completa)`) : null,
+      virus.findings.length > 8 ? h(Text, { color: 'gray' }, `… e mais ${virus.findings.length - 8} (resumo acima; lista completa: gavt virus --tudo)`) : null,
       h(Text, { color: 'gray' }, '\nConfira a origem de cada um. Enter volta · q sai'));
   }
 

@@ -85,6 +85,22 @@ transforma isso em acusação. Cada arquivo recebe um **score 0–100**
 padrões se combinam (baixar+executar, roubar+enviar, esconder+executar).
 Veja tudo com `gavt virus --regras`.
 
+**Precisão e velocidade:** a varredura padrão olha Downloads, Desktop,
+Documentos, Imagens e só o topo da home — não a home inteira. Cache de
+pacotes (`~/.bun`, `~/.npm`, `~/.cargo`…) e `node_modules` são pulados
+(código de terceiros já instalado; aponte `gavt virus <pasta>` pra olhar lá
+dentro). Arquivo `.d.ts` só declara tipos e nunca é acusado; bundle
+minificado (`dist/`, `*.min.js`) não vira "ofuscação"; regra exige contexto
+de execução real (`type CookieSameSite` não é roubo de cookie,
+`encryptedFields` não é ransomware). Achados vêm em **resumo agrupado**
+(`--tudo` lista todos), a leitura é em paralelo e um **cache de hash**
+(`~/.cache/gavt/`) evita reler arquivo que não mudou.
+
+**Regras:** próprias do gavt (MIT), versão em `gavt virus --regras`, cada uma
+com a origem documentada (técnica MITRE ATT&CK / CWE / OWASP que ela
+detecta) — sem copiar assinatura de ninguém. Atualizar regra = atualizar o
+gavt; assinatura do ClamAV = `sudo freshclam`.
+
 Symlink nunca é seguido, segredos (`.env`, chaves) nem são abertos e o
 relatório oculta trecho que pareça token. Sai com código `2` quando acha
 algo, `0` quando limpo. Heurística não é sentença: achado é sinal pra
