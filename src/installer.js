@@ -10,6 +10,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { interativo, avisoSemTerminal } from './terminal.js';
 
 const h = React.createElement;
 const lime = '#B7F04A';
@@ -230,8 +231,9 @@ export function Installer({ onDone }) {
 
 // Executado direto: node src/installer.js
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  if (!process.stdout.isTTY) {
-    // Sem terminal: instala direto, mostrando cada passo.
+  if (!interativo()) {
+    // Sem terminal interativo: instala direto, mostrando cada passo.
+    avisoSemTerminal();
     runInstall({
       onProgress: ({ index, total, step, status }) => {
         if (status === 'done') console.log(`✓ [${index + 1}/${total}] ${step.label}`);

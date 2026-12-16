@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { App } from '../src/app.js';
 import { Installer } from '../src/installer.js';
+import { interativo, avisoSemTerminal } from '../src/terminal.js';
 
 const h = React.createElement;
 const args = process.argv.slice(2);
@@ -28,7 +29,7 @@ function printPlan(plan) {
 }
 
 if (flag('--version') || flag('-v') || cmd === 'version') {
-  console.log('gavt 0.3.0');
+  console.log('gavt 0.3.1');
 } else if (flag('--help') || flag('-h') || cmd === 'help') {
   console.log(`gavt — limpar o PC sem apagar o que não deve
 
@@ -90,9 +91,14 @@ Protegido sempre: sistema, Documentos, Desktop, .ssh, .config, chaves e .env.`);
     process.exit(2);
   }
 } else if (cmd === 'install') {
-  if (process.stdout.isTTY) render(h(Installer));
-  else { const { installSteps } = await import('../src/installer.js'); for (const s of installSteps()) { s.run(); console.log(`✓ ${s.label}`); } }
-} else if (cmd === 'scan' || (cmd === 'clean' && !process.stdout.isTTY && !flag('--yes'))) {
+  if (interativo()) render(h(Installer));
+  else {
+    avisoSemTerminal();
+    const { installSteps } = await import('../src/installer.js');
+    for (const s of installSteps()) { s.run(); console.log(`✓ ${s.label}`); }
+  }
+} else if (cmd === 'scan' || (cmd === 'clean' && !interativo() && !flag('--yes'))) {
+  if (cmd === 'clean') avisoSemTerminal();
   printPlan(scan());
   if (cmd === 'clean') console.log('\n💡 Pra apagar: rode `gavt` no terminal (confirma por categoria) ou `gavt clean --yes`.');
 } else if (cmd === 'clean' && flag('--yes')) {
@@ -102,7 +108,7 @@ Protegido sempre: sistema, Documentos, Desktop, .ssh, .config, chaves e .env.`);
   console.log(`✓ Liberou ${formatBytes(r.freed)} (${r.deleted.length} itens, ${r.skipped.length} pulados)`);
   for (const s of r.skipped) console.log(`  pulado: ${s.path} (${s.why})`);
 } else if (!cmd || cmd === 'clean') {
-  if (!process.stdout.isTTY) { printPlan(scan()); }
+  if (!interativo()) { avisoSemTerminal(); printPlan(scan()); }
   else render(h(App));
 } else {
   console.error(`✗ Comando desconhecido: ${cmd}\n💡 Rode \`gavt --help\` pra ver os comandos.`);
