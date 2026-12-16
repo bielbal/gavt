@@ -105,7 +105,9 @@ export function App({ onDone }) {
       h(Text, { color: 'gray' }, 'Enter volta'));
     return h(Box, { flexDirection: 'column' }, h(Header),
       h(Text, { bold: true }, virus.clean ? '✓ Nenhum sinal de vírus encontrado.' : `🛑 ${virus.findings.length} achado(s) — nada foi apagado:`),
-      h(Text, { color: 'gray' }, virus.clamav.available ? 'ClamAV usado na varredura.' : 'ClamAV não instalado — só heurísticas (sudo apt install clamav).'),
+      h(Text, { color: 'gray' }, virus.clamav.available ? 'ClamAV usado na varredura.' : 'ClamAV não instalado — heurísticas + linha a linha (sudo apt install clamav).'),
+      virus.clamav.warning ? h(Text, { color: 'yellow' }, `⚠ ${virus.clamav.warning}`) : null,
+      h(Text, { color: 'gray' }, `${virus.scanned} arquivos · ${virus.scannedLines ?? 0} linhas de código analisadas`),
       virus.findings.slice(0, 12).map((f) => h(Box, { key: f.path + f.reason, flexDirection: 'column' },
         h(Text, { color: f.severity === 'alta' ? 'red' : 'yellow' }, `${f.severity === 'alta' ? '🛑' : '⚠'} [${f.severity}] ${f.path}`),
         h(Text, { color: 'gray' }, `    ${f.reason}`))),

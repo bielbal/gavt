@@ -26,15 +26,23 @@ desenhado pra que apagar o que não deve seja estruturalmente difícil:
    com +30 dias, imagens só arquivos de imagem, duplicada mantém 1 cópia).
 8. **Instalador sem admin** — instala em `~/.local/share/gavt`, comando em
    `~/.local/bin`, PATH no seu `~/.bashrc`/`~/.zshrc`. Mostra os passos
-   antes (tela Ink) e dá pra cancelar sem alterar nada.
+   antes (tela Ink, com progresso) e dá pra cancelar sem alterar nada.
+   Atualizar monta a versão nova ao lado e só troca no final (se falhar, a
+   antiga fica); arquivos velhos do gavt são removidos, o que não é do gavt
+   na pasta e a sua config são preservados. Pacote baixado com caminho
+   absoluto ou `../` é recusado antes de extrair.
 9. **Sem rede no uso** — o gavt não envia nada pra lugar nenhum. A única
    rede é o download no `install.sh` e o `npm install` das dependências
    (Ink/React), com `--ignore-scripts`.
-10. **Buscador de vírus só reporta** — `src/virus.js` não tem código de
-    exclusão. O ClamAV (open source, se instalado) roda via `execFile`
-    sem shell e **sem `--remove`**; as heurísticas só leem os primeiros
-    512 bytes (magic bytes) e metadados. Symlink nunca é seguido e
-    segredos (`.env`, chaves) nem são abertos na varredura.
+10. **Antivírus só reporta** — `src/virus.js` e `src/antivirus.js` não têm
+    código de exclusão nem de rede. O ClamAV (open source, se instalado)
+    roda via `execFile` sem shell e **sem `--remove`**; a idade das
+    assinaturas é conferida e o gavt avisa pra rodar `sudo freshclam`.
+    A análise linha a linha só lê texto de script/código (até 2 MB,
+    binário é pulado), com regras + allowlist + score explicáveis
+    (`gavt virus --regras`). Symlink nunca é seguido, segredos (`.env`,
+    chaves) nem são abertos e o relatório oculta trecho longo que
+    pareça token.
 
 ## Limites honestos
 
@@ -45,6 +53,9 @@ desenhado pra que apagar o que não deve seja estruturalmente difícil:
 - Imagem "grande" é só um critério de tamanho — confira a lista no dry-run
   antes de confirmar a categoria.
 - Windows ainda não é suportado.
+- Heurística linha a linha pode acusar código legítimo (allowlist reduz,
+  não elimina) e pode não pegar vírus bem escondido. Score é sinal pra
+  conferir a origem, não sentença — por isso nada é apagado.
 
 ## Achados
 

@@ -1,15 +1,19 @@
 {
   "name": "gavt",
-  "version": "0.2.0",
-  "description": "Limpe o PC com segurança — dry-run primeiro, nada sem o seu OK.",
+  "version": "0.3.0",
+  "description": "Limpe o PC e busque vírus com segurança — dry-run primeiro, nada sem o seu OK.",
   "type": "module",
-  "bin": { "gavt": "bin/gavt.js" },
+  "bin": {
+    "gavt": "bin/gavt.js"
+  },
   "scripts": {
     "start": "node bin/gavt.js",
     "install-ui": "node src/installer.js",
     "test": "node --test"
   },
-  "engines": { "node": ">=18" },
+  "engines": {
+    "node": ">=18"
+  },
   "license": "MIT",
   "dependencies": {
     "ink": "^5.2.0",

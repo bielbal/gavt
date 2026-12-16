@@ -3,7 +3,10 @@
 import React from 'react';
 import { render } from 'ink';
 import { scan, execute, formatBytes, CATEGORIES } from '../src/core.js';
-import { scanVirus } from '../src/virus.js';
+import { scanVirus, inspectFile } from '../src/virus.js';
+import { analyzeFile, RULES, ALLOWLIST } from '../src/antivirus.js';
+import fs from 'node:fs';
+import path from 'node:path';
 import { App } from '../src/app.js';
 import { Installer } from '../src/installer.js';
 
@@ -25,7 +28,7 @@ function printPlan(plan) {
 }
 
 if (flag('--version') || flag('-v') || cmd === 'version') {
-  console.log('gavt 0.2.0');
+  console.log('gavt 0.3.0');
 } else if (flag('--help') || flag('-h') || cmd === 'help') {
   console.log(`gavt — limpar o PC sem apagar o que não deve
 
@@ -34,25 +37,56 @@ Uso:
   gavt scan            varre e mostra o dry-run (não apaga nada)
   gavt clean           dry-run; no terminal abre confirmação por categoria
   gavt clean --yes     apaga o plano (OK explícito, pra script)
-  gavt virus           busca vírus (ClamAV + heurísticas) — só reporta, nunca apaga
+  gavt virus           antivírus: ClamAV + heurísticas + análise linha a linha — só reporta
+  gavt virus <caminho> analisa um arquivo/pasta específico
+  gavt virus --regras  lista as regras e a allowlist do antivírus
   gavt install         instalador interativo (Ink)
   gavt --version
 
 Categorias: ${CATEGORIES.map((c) => c.id).join(' · ')}
 Protegido sempre: sistema, Documentos, Desktop, .ssh, .config, chaves e .env.`);
+} else if (cmd === 'virus' && flag('--regras')) {
+  console.log('gavt antivírus — regras (o que pode ser vírus)\n');
+  for (const r of RULES) console.log(`  [${r.categoria}] ${r.titulo} (+${r.pontos}) — ${r.motivo}`);
+  console.log('\nAllowlist (o que é preciso/legítimo, não vira acusação cheia)\n');
+  for (const a of ALLOWLIST) console.log(`  ${a.titulo} (${a.efeito}) — ${a.motivo}`);
+  console.log('\nScore do arquivo: 70+ provável malicioso · 40+ suspeito · 15+ atenção. Combinações perigosas somam bônus.');
 } else if (cmd === 'virus') {
-  const r = await scanVirus();
-  console.log('gavt virus — varredura profunda (só reporta, nada é apagado)\n');
-  console.log(r.clamav.available
-    ? 'ClamAV: instalado e usado na varredura.'
-    : 'ClamAV: não instalado (só heurísticas). 💡 Instale o antivírus open source: sudo apt install clamav');
-  if (r.clamav.error) console.log(`⚠ ${r.clamav.error}`);
-  console.log(`Arquivos olhados: ${r.scanned} · pulados (symlink/segredo/pasta do sistema): ${r.skipped}\n`);
+  const alvo = args.slice(args.indexOf('virus') + 1).find((a) => !a.startsWith('-'));
+  let r;
+  if (alvo) {
+    const p = path.resolve(alvo);
+    const st = fs.existsSync(p) ? fs.lstatSync(p) : null;
+    if (!st) { console.error(`✗ Não achei: ${alvo}\n💡 Confira o caminho e rode de novo.`); process.exit(1); }
+    if (st.isFile()) {
+      const av = analyzeFile(p, st);
+      const findings = [...inspectFile(p, st), ...(av?.findings ?? []).map((f) => ({
+        ...f, reason: `${f.line ? `linha ${f.line}: ` : ''}${f.reason}${f.excerpt ? ` — ${f.excerpt}` : ''}`,
+      }))];
+      r = { findings, scanned: 1, scannedLines: av?.lines ?? 0, skipped: 0,
+        clamav: { available: false, warning: null }, clean: findings.length === 0,
+        score: av?.score ?? null, verdict: av?.verdict ?? null };
+    } else {
+      r = await scanVirus({ roots: [p] });
+    }
+  } else {
+    r = await scanVirus();
+  }
+  console.log('gavt virus — antivírus profundo (só reporta, nada é apagado)\n');
+  if (!alvo || (alvo && r.clamav)) {
+    console.log(r.clamav.available
+      ? 'ClamAV: instalado e usado na varredura.'
+      : 'ClamAV: não instalado (heurísticas + análise linha a linha). 💡 sudo apt install clamav');
+    if (r.clamav.warning) console.log(`⚠ ${r.clamav.warning}`);
+    if (r.clamav.error) console.log(`⚠ ${r.clamav.error}`);
+  }
+  console.log(`Arquivos olhados: ${r.scanned} · linhas de código analisadas: ${r.scannedLines ?? 0} · pulados: ${r.skipped}\n`);
+  if (r.score !== null && r.score !== undefined) console.log(`Score do arquivo: ${r.score}/100 — ${r.verdict.texto}\n`);
   if (r.clean) console.log('✓ Nenhum sinal de vírus encontrado.');
   else {
     for (const f of r.findings) console.log(`${f.severity === 'alta' ? '🛑' : '⚠'} [${f.severity}] ${f.path}\n    ${f.reason}`);
     console.log(`\n${r.findings.length} achado(s). Nada foi apagado — confira a origem de cada um.`);
-    console.log('💡 Na dúvida: não abra o arquivo, apague você mesmo ou rode um antivírus completo.');
+    console.log('💡 Na dúvida: não execute o arquivo. Score alto = provável malicioso.');
     process.exit(2);
   }
 } else if (cmd === 'install') {

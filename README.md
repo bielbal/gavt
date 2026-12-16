@@ -12,7 +12,10 @@ gavt
 ```
 
 O instalador também é em Ink: uma tela interativa mostra cada passo
-(criar o comando, ajustar o PATH) antes de fazer qualquer coisa. Sem admin.
+(conferir o Node, limpar a versão antiga, criar o comando, ajustar o PATH
+e testar) com progresso, antes de fazer qualquer coisa. Atualizar pelo mesmo
+comando troca a versão antiga pela nova sem tocar nos seus arquivos nem na
+sua config — e se algo falhar, ele diz o que foi e como corrigir. Sem admin.
 
 ## O que ele limpa
 
@@ -46,7 +49,9 @@ gavt scan            # varre e mostra o dry-run — não apaga nada
 gavt clean           # dry-run + confirmação por categoria no terminal
 gavt clean --yes     # apaga o plano (OK explícito, pra script)
 gavt clean cache --yes   # só uma categoria
-gavt virus           # busca vírus (ClamAV + heurísticas) — só reporta, nunca apaga
+gavt virus           # antivírus: ClamAV + heurísticas + linha a linha — só reporta
+gavt virus <caminho> # analisa um arquivo/pasta específico
+gavt virus --regras  # lista as regras e a allowlist
 gavt install         # instalador interativo (Ink)
 gavt --help
 ```
@@ -55,23 +60,35 @@ No menu: ↑↓ navega, Espaço marca/desmarca categoria, Enter continua, e cada
 categoria pede um `[s]`/`[n]` separado antes de apagar. Definitivo — por isso
 o dry-run vem primeiro, sempre.
 
-## Buscador de vírus 🛡️
+## Antivírus 🛡️
 
-`gavt virus` (ou pelo menu) faz varredura profunda das suas pastas com duas
-camadas open source, sem rede e **sem apagar nada, nunca** — só reporta com
-severidade e motivo, e quem decide é você:
+`gavt virus` (ou pelo menu) varre suas pastas com três olhares, sem rede e
+**sem apagar nada, nunca** — só reporta com linha, motivo e severidade:
 
-1. **ClamAV** — se o antivírus open source estiver instalado
-   (`sudo apt install clamav`), ele entra na varredura (sem `--remove`).
-2. **Heurísticas próprias** — executável disfarçado (conteúdo ELF/PE/Mach-O
-   fingindo ser `.jpg`/`.pdf`…), dupla extensão (`documento.pdf.exe`),
-   script em Downloads/Desktop, arquivo oculto executável e autostart
-   suspeito (programa que inicia sozinho apontando pra `/tmp`/Downloads/oculto).
+1. **Disfarce** — conteúdo executável (ELF/PE/Mach-O) fingindo ser
+   `.jpg`/`.pdf`, dupla extensão (`documento.pdf.exe`), script em
+   Downloads/Desktop, oculto executável, autostart suspeito.
+2. **ClamAV** — o antivírus open source, se instalado
+   (`sudo apt install clamav`), entra na varredura sem `--remove`.
+   Assinatura velha não pega vírus novo: o gavt confere a idade do banco
+   e avisa pra atualizar com `sudo freshclam`.
+3. **Cada linha do código** — scripts/código são lidos linha a linha
+   atrás de padrão perigoso: `eval`, baixar+e executar, reverse shell,
+   roubo de credencial, envio pra fora, base64 gigante/ofuscação,
+   persistência, desligar a defesa, minerador, destruição.
 
-Symlink nunca é seguido e segredos (`.env`, chaves) nem são abertos.
-Sai com código `2` quando acha algo (útil em script), `0` quando limpo.
-Heurística não é antivírus completo: achado é sinal pra conferir a origem,
-não sentença — e arquivo limpo aqui não é garantia absoluta.
+Nem todo padrão perigoso é vírus: uma **allowlist** reconhece o que é
+preciso/legítimo (comentário, imagem embutida, `execFile` com argumentos,
+`crontab -l`, instalador de origem conhecida, teste/documentação) e não
+transforma isso em acusação. Cada arquivo recebe um **score 0–100**
+(70+ provável malicioso · 40+ suspeito · 15+ atenção), com bônus quando
+padrões se combinam (baixar+executar, roubar+enviar, esconder+executar).
+Veja tudo com `gavt virus --regras`.
+
+Symlink nunca é seguido, segredos (`.env`, chaves) nem são abertos e o
+relatório oculta trecho que pareça token. Sai com código `2` quando acha
+algo, `0` quando limpo. Heurística não é sentença: achado é sinal pra
+conferir a origem — e score baixo não é garantia absoluta.
 
 ## Desinstalar
 
@@ -91,7 +108,7 @@ npm run install-ui
 ```
 
 Estrutura: `src/core.js` (varredura/limpeza seguras, sem UI),
-`src/virus.js` (buscador de vírus: ClamAV + heurísticas, só reporta),
+`src/virus.js` (varredura + ClamAV), `src/antivirus.js` (análise linha a linha, regras + allowlist + score),
 `src/app.js` (menu Ink), `src/installer.js` (instalador Ink),
 `bin/gavt.js` (CLI), `install.sh` (1 comando).
 Arquitetura desenhada em [ARQUITETURA.md](ARQUITETURA.md).

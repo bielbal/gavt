@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { execFile } from 'node:child_process';
+import { analyzeFile } from './antivirus.js';
 
 const EXEC_EXT = new Set(['.exe', '.scr', '.com', '.bat', '.cmd', '.ps1', '.vbs', '.js', '.jse',
   '.wsf', '.wsh', '.msi', '.dll', '.sh', '.bash', '.zsh', '.py', '.pl', '.rb', '.jar', '.apk',
@@ -145,6 +146,32 @@ export function runClamAV(targets, { runner = execFile, env = process.env, timeo
   });
 }
 
+// Assinaturas do ClamAV precisam atualizar (freshclam). Avisa se velhas/ausentes.
+export function clamavStatus({ env = process.env, dbDirs = null, now = Date.now() } = {}) {
+  const bin = findInPath('clamscan', env) ?? findInPath('clamdscan', env);
+  const freshclam = findInPath('freshclam', env);
+  if (!bin) return { available: false, freshclam: Boolean(freshclam), dbAgeDays: null,
+    warning: 'ClamAV não instalado — só heurísticas + análise de código. 💡 sudo apt install clamav' };
+  const dirs = dbDirs ?? ['/var/lib/clamav', '/usr/local/var/lib/clamav',
+    path.join(os.homedir(), '.clamav')];
+  let newest = null;
+  for (const dir of dirs) {
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch { continue; }
+    for (const name of names) {
+      if (!/^(main|daily|bytecode)\.(cvd|cld)$/.test(name)) continue;
+      try { const m = fs.statSync(path.join(dir, name)).mtimeMs; if (!newest || m > newest) newest = m; } catch {}
+    }
+  }
+  const dbAgeDays = newest ? Math.floor((now - newest) / 86400000) : null;
+  const warning = dbAgeDays === null
+    ? 'Assinaturas do ClamAV não encontradas — atualize: sudo freshclam'
+    : dbAgeDays > 7
+      ? `Assinaturas do ClamAV com ${dbAgeDays} dias — atualize: sudo freshclam`
+      : null;
+  return { available: true, freshclam: Boolean(freshclam), dbAgeDays, warning };
+}
+
 // Varredura profunda das pastas do usuário. Só lê; symlink nunca é seguido;
 // segredos (.env, chaves) nem são abertos. Limites pra não travar a máquina.
 export function scanHeuristics({ home = os.homedir(), roots = null, maxFiles = 100000, maxDepth = 8 } = {}) {
@@ -156,7 +183,7 @@ export function scanHeuristics({ home = os.homedir(), roots = null, maxFiles = 1
   ];
   const findings = [...inspectAutostart(home)];
   const seenDirs = new Set();
-  let scanned = 0, skipped = 0;
+  let scanned = 0, skipped = 0, scannedLines = 0;
 
   const walk = (dir, depth) => {
     if (depth > maxDepth || scanned >= maxFiles) return;
@@ -181,6 +208,14 @@ export function scanHeuristics({ home = os.homedir(), roots = null, maxFiles = 1
         if (!st) continue;
         scanned++;
         findings.push(...inspectFile(p, st));
+        const av = analyzeFile(p, st);
+        if (av) {
+          scannedLines += av.lines;
+          for (const f of av.findings) findings.push({
+            ...f,
+            reason: `${f.line ? `linha ${f.line}: ` : ''}${f.reason}${f.excerpt ? ` — ${f.excerpt}` : ''} [score do arquivo: ${av.score}/100]`,
+          });
+        }
       }
     }
   };
@@ -192,7 +227,7 @@ export function scanHeuristics({ home = os.homedir(), roots = null, maxFiles = 1
   const uniq = [...new Map(findings.map((f) => [`${f.path}|${f.reason}`, f])).values()];
   const order = { alta: 0, media: 1, baixa: 2 };
   uniq.sort((a, b) => order[a.severity] - order[b.severity] || a.path.localeCompare(b.path));
-  return { findings: uniq, scanned, skipped };
+  return { findings: uniq, scanned, skipped, scannedLines };
 }
 
 // Relatório completo: heurísticas + ClamAV. Nada é apagado, nunca.
@@ -203,11 +238,14 @@ export async function scanVirus({ home = os.homedir(), roots = null, clamav = tr
     ? await runClamAV(targets, { runner, env })
     : { available: false, findings: [], error: null };
   const findings = [...clam.findings, ...heur.findings];
+  const status = clamavStatus({ env });
   return {
     findings,
     scanned: heur.scanned,
+    scannedLines: heur.scannedLines ?? 0,
     skipped: heur.skipped,
-    clamav: { available: clam.available, error: clam.error ?? null },
+    clamav: { available: clam.available, error: clam.error ?? null,
+      freshclam: status.freshclam, dbAgeDays: status.dbAgeDays, warning: status.warning },
     clean: findings.length === 0,
   };
 }
