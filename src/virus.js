@@ -13,7 +13,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { execFile } from 'node:child_process';
-import { analyzeFile, analyzeFileAsync, isDeclarationFile } from './antivirus.js';
+import { analyzeFile, analyzeFileAsync, isDeclarationFile, MODULE_DIRS, isModulePath } from './antivirus.js';
+
+export { MODULE_DIRS, isModulePath };
 
 const EXEC_EXT = new Set(['.exe', '.scr', '.com', '.bat', '.cmd', '.ps1', '.vbs', '.js', '.jse',
   '.wsf', '.wsh', '.msi', '.dll', '.sh', '.bash', '.zsh', '.py', '.pl', '.rb', '.jar', '.apk',
@@ -22,11 +24,14 @@ const SCRIPT_EXT = new Set(['.sh', '.bash', '.zsh', '.py', '.pl', '.rb', '.js', 
 const DOC_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.pdf', '.doc', '.docx',
   '.xls', '.xlsx', '.ppt', '.pptx', '.txt', '.mp3', '.mp4', '.zip', '.rar']);
 const SENSITIVE = /(^|\/)(\.env(\..*)?|id_rsa.*|id_ed25519.*|.*\.pem|.*\.key|credentials.*)$/i;
-// Pastas que a varredura padrão pula: cache de pacotes e dependências são
-// código de terceiros já instalado (milhares de arquivos, falso positivo em
-// massa — caso real: 5.465 achados, quase tudo em ~/.bun/install/cache).
-// Quem quiser olhar lá dentro aponta o caminho explicitamente: gavt virus <pasta>.
-const SKIP_DIRS = new Set(['.git', 'node_modules', '.cache', '.ssh', '.gnupg', '.aws', '.kube',
+// Pastas que a varredura padrão pula de vez: cache de pacotes da home e
+// pastas sensíveis (milhares de arquivos, falso positivo em massa — caso
+// real: 5.465 achados, quase tudo em ~/.bun/install/cache). Quem quiser
+// olhar lá dentro aponta o caminho explicitamente: gavt virus <pasta>.
+// Pastas de módulos do projeto (MODULE_DIRS: node_modules, vendor, .venv,
+// target...) NÃO são puladas: entra-se só pra caçar executável disfarçado,
+// sem acusar o código da dependência (ver inspectFile/analyzeFile).
+const SKIP_DIRS = new Set(['.git', '.cache', '.ssh', '.gnupg', '.aws', '.kube',
   '.docker', '.mozilla', '.bun', '.npm', '.yarn', '.pnpm-store', '.cargo', '.rustup',
   '.gradle', '.m2', '.nuget', '.nvm', '.volta', '.asdf', '.pyenv', '.rbenv', '.deno',
   '.local/share/Trash', '.local/share/flatpak', '.local/share/pnpm', '.local/share/uv']);
@@ -34,8 +39,19 @@ const SKIP_DIRS = new Set(['.git', 'node_modules', '.cache', '.ssh', '.gnupg', '
 // O caminho está dentro de cache de pacotes/dependência conhecido?
 export function isPackageCachePath(p) {
   const parts = String(p).split(/[\\/]/);
-  return parts.some((seg) => SKIP_DIRS.has(seg) && seg !== '.git');
+  return parts.some((seg) => (SKIP_DIRS.has(seg) && seg !== '.git') || MODULE_DIRS.has(seg));
 }
+
+// Extensões normais dentro de pasta de módulos: código, texto, config e
+// binário nativo legítimo (.node/.so/.dll de dependência, .pyc, .rlib...).
+// Arquivo assim nem é aberto na varredura de módulos — rápido e sem acusar.
+const MODULE_SAFE_EXT = new Set(['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.json', '.jsonc',
+  '.md', '.yml', '.yaml', '.toml', '.ini', '.cfg', '.lock', '.map', '.css', '.scss',
+  '.html', '.xml', '.svg', '.py', '.pyc', '.pyi', '.rb', '.php', '.go', '.rs', '.java', '.class',
+  '.c', '.h', '.cpp', '.hpp', '.cs', '.fs', '.ex', '.exs', '.erl', '.hs', '.swift', '.kt',
+  '.node', '.so', '.dylib', '.dll', '.a', '.o', '.obj', '.rlib', '.rmeta', '.wasm', '.d',
+  '.sh', '.bash', '.zsh', '.ps1', '.bat', '.cmd', '.exe', '.bin', '.elf', '.jar', '.nupkg',
+  '.whl', '.egg-info', '.dist-info', '.typed', '.flow', '.snap', '.proto', '.sql', '.csv']);
 
 // Magic bytes dos formatos executáveis mais comuns.
 export function magicKind(buf) {
@@ -61,7 +77,7 @@ function head(p, n = 512) {
 function lstatSafe(p) { try { return fs.lstatSync(p); } catch { return null; } }
 
 // Heurísticas num arquivo. Retorna achados [{path, severity, reason, source:'heuristica'}].
-export function inspectFile(p, st) {
+export function inspectFile(p, st, { inModule = isModulePath(p) } = {}) {
   const findings = [];
   const name = path.basename(p);
   const lower = name.toLowerCase();
@@ -74,13 +90,24 @@ export function inspectFile(p, st) {
     add('alta', `dupla extensão (${parts.slice(-2).join('.')}) — clássico disfarce de vírus`, 'dupla-extensao');
   }
 
+  // Dentro de módulo, código/texto/binário nativo legítimo nem é aberto:
+  // só nome suspeito (dupla extensão, acima) ou extensão de documento/
+  // desconhecida merece olhar os magic bytes.
+  if (inModule && MODULE_SAFE_EXT.has(ext) && !findings.length) return findings;
+
   let magic = null;
   try { magic = magicKind(head(p)); } catch { /* sem leitura: só nome */ }
   if (magic && DOC_EXT.has(ext)) {
     add('alta', `executável disfarçado: conteúdo é ${magic}, mas o nome finge ser ${ext}`, 'disfarce');
-  } else if (magic && !EXEC_EXT.has(ext) && ext !== '' && !isDeclarationFile(p)) {
+  } else if (magic && !EXEC_EXT.has(ext) && ext !== '' && !isDeclarationFile(p)
+      && !(inModule && MODULE_SAFE_EXT.has(ext))) {
     add('media', `conteúdo executável (${magic}) com extensão incomum (${ext})`, 'disfarce');
   }
+
+  // Daqui pra baixo é regra de pasta de usuário: dentro de módulo, oculto
+  // executável (.bin), script e binário sem extensão (target/, .venv/bin)
+  // são o normal da dependência — não acusar.
+  if (inModule) return findings;
 
   const executable = (st.mode & 0o111) !== 0;
   if (name.startsWith('.') && name.length > 1 && (executable || magic)) {
@@ -144,7 +171,7 @@ export function runClamAV(targets, { runner = execFile, env = process.env, timeo
   const bin = findInPath('clamscan', env) ?? findInPath('clamdscan', env);
   if (!bin) return Promise.resolve({ available: false, findings: [], error: null });
   const args = ['--infected', '--no-summary', '--recursive=yes',
-    '--exclude-dir=(^|/)(node_modules|\.bun|\.npm|\.cache|\.cargo|\.yarn)(/|$)', '--', ...targets];
+    '--exclude-dir=(^|/)(node_modules|vendor|\.venv|venv|target|Pods|bower_components|\.terraform|__pycache__|\.bun|\.npm|\.cache|\.cargo|\.yarn)(/|$)', '--', ...targets];
   return new Promise((resolve) => {
     runner(bin, args, { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
       // clamscan: 0 = limpo, 1 = achou vírus, 2 = erro.
@@ -265,7 +292,7 @@ function collectSync({ home, roots, maxFiles, maxDepth }) {
   const files = [];
   const seenDirs = new Set();
   let skipped = 0;
-  const walk = (dir, depth, limit) => {
+  const walk = (dir, depth, limit, inModule) => {
     if (depth > limit || files.length >= maxFiles) return;
     const real = path.resolve(dir);
     if (seenDirs.has(real)) return;
@@ -280,17 +307,17 @@ function collectSync({ home, roots, maxFiles, maxDepth }) {
         if (depth >= limit) { skipped++; continue; }
         const rel = path.relative(home, p);
         if (SKIP_DIRS.has(e.name) || SKIP_DIRS.has(rel)) { skipped++; continue; }
-        walk(p, depth + 1, limit);
+        walk(p, depth + 1, limit, inModule || MODULE_DIRS.has(e.name));
       } else if (e.isFile()) {
         if (SENSITIVE.test(p)) { skipped++; continue; }
         const st = lstatSafe(p);
-        if (st) files.push({ p, st });
+        if (st) files.push({ p, st, inModule });
       }
     }
   };
   for (const { dir, maxDepth: limit } of startRootsFor(home, roots, maxDepth)) {
     const st = lstatSafe(dir);
-    if (st?.isDirectory() && !st.isSymbolicLink()) walk(dir, 0, limit);
+    if (st?.isDirectory() && !st.isSymbolicLink()) walk(dir, 0, limit, isModulePath(dir));
   }
   return { files, skipped };
 }
@@ -301,17 +328,17 @@ async function collectAsync({ home, roots, maxFiles, maxDepth }) {
   let skipped = 0;
   const queue = startRootsFor(home, roots, maxDepth)
     .filter(({ dir }) => { const st = lstatSafe(dir); return st?.isDirectory() && !st.isSymbolicLink(); })
-    .map(({ dir, maxDepth: limit }) => ({ dir, depth: 0, limit }));
+    .map(({ dir, maxDepth: limit }) => ({ dir, depth: 0, limit, inModule: isModulePath(dir) }));
   while (queue.length && files.length < maxFiles) {
     const batch = queue.splice(0, 32); // pastas em paralelo
-    const results = await Promise.all(batch.map(async ({ dir, depth, limit }) => {
+    const results = await Promise.all(batch.map(async ({ dir, depth, limit, inModule }) => {
       const real = path.resolve(dir);
       if (seenDirs.has(real)) return [];
       seenDirs.add(real);
-      try { return (await fs.promises.readdir(dir, { withFileTypes: true })).map((e) => ({ e, dir, depth, limit })); }
+      try { return (await fs.promises.readdir(dir, { withFileTypes: true })).map((e) => ({ e, dir, depth, limit, inModule })); }
       catch { return []; }
     }));
-    for (const { e, dir, depth, limit } of results.flat()) {
+    for (const { e, dir, depth, limit, inModule } of results.flat()) {
       if (files.length >= maxFiles) break;
       const p = path.join(dir, e.name);
       if (e.isSymbolicLink()) { skipped++; continue; }
@@ -319,11 +346,11 @@ async function collectAsync({ home, roots, maxFiles, maxDepth }) {
         if (depth >= limit) { skipped++; continue; }
         const rel = path.relative(home, p);
         if (SKIP_DIRS.has(e.name) || SKIP_DIRS.has(rel)) { skipped++; continue; }
-        queue.push({ dir: p, depth: depth + 1, limit });
+        queue.push({ dir: p, depth: depth + 1, limit, inModule: inModule || MODULE_DIRS.has(e.name) });
       } else if (e.isFile()) {
         if (SENSITIVE.test(p)) { skipped++; continue; }
         const st = lstatSafe(p);
-        if (st) files.push({ p, st });
+        if (st) files.push({ p, st, inModule });
       }
     }
   }
@@ -339,14 +366,16 @@ function finishScan(findings, scanned, skipped, scannedLines, cachedFiles) {
 }
 
 // Varredura das pastas do usuário. Só lê; symlink nunca é seguido; segredos
-// (.env, chaves) nem são abertos; cache de pacotes e node_modules pulados.
+// (.env, chaves) nem são abertos; cache de pacotes pulado; pasta de
+// módulos só é olhada em busca de executável disfarçado.
 export function scanHeuristics({ home = os.homedir(), roots = null, maxFiles = 100000, maxDepth = 8, cacheFile = null } = {}) {
   const findings = [...inspectAutostart(home)];
   const { files, skipped } = collectSync({ home, roots, maxFiles, maxDepth });
   const cache = loadCache(cacheFile);
   let scannedLines = 0, cachedFiles = 0;
-  for (const { p, st } of files) {
-    findings.push(...inspectFile(p, st));
+  for (const { p, st, inModule } of files) {
+    findings.push(...inspectFile(p, st, { inModule }));
+    if (inModule) continue; // dependência: sem análise linha a linha
     const hit = cacheLookup(cache, p, st);
     if (hit) { cachedFiles++; scannedLines += hit.lines; findings.push(...findingsFromAv(p, hit)); continue; }
     const av = analyzeFile(p, st);
@@ -365,8 +394,9 @@ export async function scanHeuristicsAsync({ home = os.homedir(), roots = null, m
   let scannedLines = 0, cachedFiles = 0, idx = 0;
   const worker = async () => {
     while (idx < files.length) {
-      const { p, st } = files[idx++];
-      findings.push(...inspectFile(p, st));
+      const { p, st, inModule } = files[idx++];
+      findings.push(...inspectFile(p, st, { inModule }));
+      if (inModule) continue; // dependência: sem análise linha a linha
       const hit = cacheLookup(cache, p, st);
       if (hit) { cachedFiles++; scannedLines += hit.lines; findings.push(...findingsFromAv(p, hit)); continue; }
       const av = await analyzeFileAsync(p, st);

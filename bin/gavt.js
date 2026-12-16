@@ -10,6 +10,7 @@ import path from 'node:path';
 import { App } from '../src/app.js';
 import { Installer } from '../src/installer.js';
 import { interativo, avisoSemTerminal } from '../src/terminal.js';
+import { currentVersion } from '../src/installer.js';
 
 const h = React.createElement;
 const args = process.argv.slice(2);
@@ -29,7 +30,7 @@ function printPlan(plan) {
 }
 
 if (flag('--version') || flag('-v') || cmd === 'version') {
-  console.log('gavt 0.3.2');
+  console.log(`gavt ${currentVersion() ?? '?'}`);
 } else if (flag('--help') || flag('-h') || cmd === 'help') {
   console.log(`gavt — limpar o PC sem apagar o que não deve
 
@@ -43,6 +44,8 @@ Uso:
   gavt virus --regras  lista as regras, origens e a allowlist do antivírus
   gavt virus --tudo    lista todos os achados (padrão: resumo agrupado + principais)
   gavt install         instalador interativo (Ink)
+  gavt update          atualiza pra versão nova do repo (limpa a antiga, dados intactos)
+  gavt update --check  só confere se tem versão nova
   gavt --version
 
 Categorias: ${CATEGORIES.map((c) => c.id).join(' · ')}
@@ -99,6 +102,21 @@ Protegido sempre: sistema, Documentos, Desktop, .ssh, .config, chaves e .env.`);
     console.log(`\n${r.findings.length} achado(s). Nada foi apagado — confira a origem de cada um.`);
     console.log('💡 Na dúvida: não execute o arquivo. Score alto = provável malicioso.');
     process.exit(2);
+  }
+} else if (cmd === 'update') {
+  const { updateGavt, UpdateError } = await import('../src/update.js');
+  try {
+    const r = await updateGavt({
+      checkOnly: flag('--check'),
+      onStep: (s) => console.log(`… ${s}`),
+    });
+    if (r.updated) console.log(`✓ gavt atualizado: v${r.oldVersion} → v${r.newVersion} (arquivos velhos removidos, seus dados intactos)`);
+    else if (r.available) console.log(`⬆ Tem versão nova: v${r.oldVersion} → v${r.newVersion}. Rode \`gavt update\` pra atualizar.`);
+    else console.log(`✓ Você já está na versão mais recente (v${r.oldVersion}).`);
+  } catch (e) {
+    console.error(`✗ ${e.message}`);
+    if (e instanceof UpdateError && e.hint) console.error(`💡 Como corrigir: ${e.hint}`);
+    process.exit(1);
   }
 } else if (cmd === 'install') {
   if (interativo()) render(h(Installer));

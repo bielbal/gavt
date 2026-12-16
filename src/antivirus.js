@@ -245,6 +245,29 @@ export function isBundlePath(p) {
 }
 const REGRAS_FRACAS_BUNDLE = new Set(['linha-minificada', 'base64-gigante', 'ofuscacao-escapes']);
 
+// Pastas de módulos/dependências de linguagens: código de terceiros já
+// instalado (node_modules, vendor do Go/PHP, .venv do Python, target do
+// Rust/Java...). Linha a linha ali só gera falso positivo em massa —
+// dependência não é acusada como vírus. Quem ainda olha lá dentro é a
+// heurística de disfarce (virus.js): executável fingindo ser foto/documento
+// continua caindo, mesmo dentro de módulo.
+export const MODULE_DIRS = new Set([
+  'node_modules', 'bower_components', // JS
+  'vendor', // Go / PHP (Composer) / Ruby
+  '.venv', 'venv', 'virtualenv', '.tox', '__pycache__', '.eggs', // Python
+  'target', // Rust / Java (Maven)
+  'Pods', 'DerivedData', '.build', // iOS / Swift
+  '.terraform', '.dart_tool', // Terraform / Dart
+  'deps', '_build', // Elixir/Erlang
+  '.stack-work', // Haskell
+  '.next', '.nuxt', '.svelte-kit', '.angular', // build de framework JS
+  'obj', // .NET (saída de build)
+]);
+
+export function isModulePath(p) {
+  return String(p ?? '').split(/[\\/]/).some((seg) => MODULE_DIRS.has(seg));
+}
+
 // Analisa texto linha a linha. Retorna score, veredito, achados e suprimidos.
 export function analyzeText(text, { path: filePath = '' } = {}) {
   const linhas = String(text).split('\n');
@@ -253,6 +276,12 @@ export function analyzeText(text, { path: filePath = '' } = {}) {
       suppressed: [{ path: filePath, line: null, rule: null, allow: 'declaracao-tipos',
         reason: 'arquivo .d.ts só declara tipos — nada executa' }],
       lines: linhas.length, skipped: 'declaração de tipos (.d.ts) não executa' };
+  }
+  if (isModulePath(filePath)) {
+    return { path: filePath, score: 0, verdict: veredito(0), findings: [],
+      suppressed: [{ path: filePath, line: null, rule: null, allow: 'pasta-de-modulos',
+        reason: 'código de dependência (node_modules/vendor/.venv/target...): não é acusado; disfarce de executável é checado à parte' }],
+      lines: linhas.length, skipped: 'pasta de módulos: código de dependência não é acusado' };
   }
   const findings = [];
   const suppressed = [];
@@ -329,6 +358,8 @@ const MAX_BYTES = 2 * 1024 * 1024;
 export function analyzeFile(p, st = null) {
   if (isDeclarationFile(p)) return { path: p, score: 0, verdict: veredito(0), findings: [],
     suppressed: [], lines: 0, skipped: 'declaração de tipos (.d.ts) não executa' };
+  if (isModulePath(p)) return { path: p, score: 0, verdict: veredito(0), findings: [],
+    suppressed: [], lines: 0, skipped: 'pasta de módulos: código de dependência não é acusado' };
   const ext = path.extname(p).toLowerCase();
   let size = st?.size ?? null;
   if (size === null) { try { size = fs.statSync(p).size; } catch { return null; } }
@@ -348,6 +379,8 @@ export function analyzeFile(p, st = null) {
 export async function analyzeFileAsync(p, st = null) {
   if (isDeclarationFile(p)) return { path: p, score: 0, verdict: veredito(0), findings: [],
     suppressed: [], lines: 0, skipped: 'declaração de tipos (.d.ts) não executa' };
+  if (isModulePath(p)) return { path: p, score: 0, verdict: veredito(0), findings: [],
+    suppressed: [], lines: 0, skipped: 'pasta de módulos: código de dependência não é acusado' };
   const ext = path.extname(p).toLowerCase();
   let size = st?.size ?? null;
   if (size === null) { try { size = (await fs.promises.stat(p)).size; } catch { return null; } }

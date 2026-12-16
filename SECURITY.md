@@ -32,8 +32,10 @@ desenhado pra que apagar o que não deve seja estruturalmente difícil:
    na pasta e a sua config são preservados. Pacote baixado com caminho
    absoluto ou `../` é recusado antes de extrair.
 9. **Sem rede no uso** — o gavt não envia nada pra lugar nenhum. A única
-   rede é o download no `install.sh` e o `npm install` das dependências
-   (Ink/React), com `--ignore-scripts`.
+   rede é o download no `install.sh`, no `gavt update` (só https, do repo
+   oficial; pacote com caminho absoluto/`../`/link é recusado, troca só
+   no final com a antiga intacta se falhar) e o `npm install` das
+   dependências (Ink/React), com `--ignore-scripts`.
 10. **Antivírus só reporta** — `src/virus.js` e `src/antivirus.js` não têm
     código de exclusão nem de rede. O ClamAV (open source, se instalado)
     roda via `execFile` sem shell e **sem `--remove`**; a idade das
@@ -72,7 +74,10 @@ Nenhum achado aberto conhecido.
 ## Precisão do antivírus (falso positivo é bug)
 
 Varredura padrão não entra em cache de pacotes (`~/.bun`, `~/.npm`,
-`~/.cargo`, `~/.cache`…) nem em `node_modules`, não acusa `.d.ts`
+`~/.cargo`, `~/.cache`…). Em pasta de módulos (`node_modules`, `vendor`,
+`.venv`, `target`, `Pods`…) o código da dependência não é acusado (sem
+análise linha a linha), mas executável disfarçado/dupla extensão lá
+dentro continua sendo reportado. Não acusa `.d.ts`
 (declaração de tipos não executa) nem bundle minificado como ofuscação, e
 cada regra exige contexto de execução real. Regras são próprias (MIT),
 versionadas (`RULES_VERSION`), com origem MITRE ATT&CK/CWE/OWASP em

@@ -1,6 +1,6 @@
 {
   "name": "gavt",
-  "version": "0.3.2",
+  "version": "0.3.4",
   "description": "Limpe o PC e busque v\u00edrus com seguran\u00e7a \u2014 dry-run primeiro, nada sem o seu OK.",
   "type": "module",
   "bin": {

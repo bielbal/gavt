@@ -53,6 +53,8 @@ gavt virus           # antivírus: ClamAV + heurísticas + linha a linha — só
 gavt virus <caminho> # analisa um arquivo/pasta específico
 gavt virus --regras  # lista as regras e a allowlist
 gavt install         # instalador interativo (Ink)
+gavt update          # atualiza pra versão nova do repo (dados intactos)
+gavt update --check  # só confere se tem versão nova
 gavt --help
 ```
 
@@ -87,9 +89,10 @@ Veja tudo com `gavt virus --regras`.
 
 **Precisão e velocidade:** a varredura padrão olha Downloads, Desktop,
 Documentos, Imagens e só o topo da home — não a home inteira. Cache de
-pacotes (`~/.bun`, `~/.npm`, `~/.cargo`…) e `node_modules` são pulados
-(código de terceiros já instalado; aponte `gavt virus <pasta>` pra olhar lá
-dentro). Arquivo `.d.ts` só declara tipos e nunca é acusado; bundle
+pacotes (`~/.bun`, `~/.npm`, `~/.cargo`…) é pulado. Pasta de módulos do
+projeto (`node_modules`, `vendor`, `.venv`, `target`, `Pods`…) não tem o
+código da dependência acusado — mas executável disfarçado lá dentro
+(foto.jpg que é programa, dupla extensão) continua caindo. Arquivo `.d.ts` só declara tipos e nunca é acusado; bundle
 minificado (`dist/`, `*.min.js`) não vira "ofuscação"; regra exige contexto
 de execução real (`type CookieSameSite` não é roubo de cookie,
 `encryptedFields` não é ransomware). Achados vêm em **resumo agrupado**
