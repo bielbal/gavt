@@ -6,6 +6,12 @@ set -eu
 DEST="${GAVT_HOME:-$HOME/.local/share/gavt}"
 TARBALL="${GAVT_TARBALL_URL:-https://codeload.github.com/bielbal/gavt/tar.gz/refs/heads/main}"
 
+case "$DEST" in
+  */gavt) ;;
+  *) echo "✗ GAVT_HOME inválido (precisa terminar em /gavt): $DEST" >&2; exit 1 ;;
+esac
+[ "$DEST" != "$HOME" ] && [ "$DEST" != "/" ] || { echo "✗ Destino perigoso: $DEST" >&2; exit 1; }
+
 if [ "${1:-}" = "--uninstall" ]; then
   rm -f "$HOME/.local/bin/gavt"
   rm -rf "$DEST"

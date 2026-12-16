@@ -3,6 +3,7 @@
 import React from 'react';
 import { render } from 'ink';
 import { scan, execute, formatBytes, CATEGORIES } from '../src/core.js';
+import { scanVirus } from '../src/virus.js';
 import { App } from '../src/app.js';
 import { Installer } from '../src/installer.js';
 
@@ -24,7 +25,7 @@ function printPlan(plan) {
 }
 
 if (flag('--version') || flag('-v') || cmd === 'version') {
-  console.log('gavt 0.1.0');
+  console.log('gavt 0.2.0');
 } else if (flag('--help') || flag('-h') || cmd === 'help') {
   console.log(`gavt — limpar o PC sem apagar o que não deve
 
@@ -33,11 +34,27 @@ Uso:
   gavt scan            varre e mostra o dry-run (não apaga nada)
   gavt clean           dry-run; no terminal abre confirmação por categoria
   gavt clean --yes     apaga o plano (OK explícito, pra script)
+  gavt virus           busca vírus (ClamAV + heurísticas) — só reporta, nunca apaga
   gavt install         instalador interativo (Ink)
   gavt --version
 
 Categorias: ${CATEGORIES.map((c) => c.id).join(' · ')}
 Protegido sempre: sistema, Documentos, Desktop, .ssh, .config, chaves e .env.`);
+} else if (cmd === 'virus') {
+  const r = await scanVirus();
+  console.log('gavt virus — varredura profunda (só reporta, nada é apagado)\n');
+  console.log(r.clamav.available
+    ? 'ClamAV: instalado e usado na varredura.'
+    : 'ClamAV: não instalado (só heurísticas). 💡 Instale o antivírus open source: sudo apt install clamav');
+  if (r.clamav.error) console.log(`⚠ ${r.clamav.error}`);
+  console.log(`Arquivos olhados: ${r.scanned} · pulados (symlink/segredo/pasta do sistema): ${r.skipped}\n`);
+  if (r.clean) console.log('✓ Nenhum sinal de vírus encontrado.');
+  else {
+    for (const f of r.findings) console.log(`${f.severity === 'alta' ? '🛑' : '⚠'} [${f.severity}] ${f.path}\n    ${f.reason}`);
+    console.log(`\n${r.findings.length} achado(s). Nada foi apagado — confira a origem de cada um.`);
+    console.log('💡 Na dúvida: não abra o arquivo, apague você mesmo ou rode um antivírus completo.');
+    process.exit(2);
+  }
 } else if (cmd === 'install') {
   if (process.stdout.isTTY) render(h(Installer));
   else { const { installSteps } = await import('../src/installer.js'); for (const s of installSteps()) { s.run(); console.log(`✓ ${s.label}`); } }

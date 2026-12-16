@@ -2,6 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import { Box, Text, useInput, useApp } from 'ink';
 import { scan, execute, formatBytes, CATEGORIES } from './core.js';
+import { scanVirus } from './virus.js';
 
 const h = React.createElement;
 const lime = '#B7F04A';
@@ -23,7 +24,16 @@ export function App({ onDone }) {
   const [result, setResult] = useState(null);
   const [dots, setDots] = useState(0);
 
-  const menu = ['Varrer o PC (só olhar, não apaga nada)', 'Limpar com confirmação por categoria', 'Sair'];
+  const menu = ['Varrer o PC (só olhar, não apaga nada)', 'Limpar com confirmação por categoria', 'Buscar vírus (só reporta, nunca apaga)', 'Sair'];
+  const [virus, setVirus] = useState(null);
+
+  useEffect(() => {
+    if (screen !== 'virus-scanning') return;
+    const t = setInterval(() => setDots((d) => (d + 1) % 4), 250);
+    scanVirus().then((r) => { setVirus(r); setScreen('virus-done'); })
+      .catch(() => { setVirus(null); setScreen('virus-done'); });
+    return () => clearInterval(t);
+  }, [screen]);
 
   useEffect(() => {
     if (screen !== 'scanning') return;
@@ -47,7 +57,8 @@ export function App({ onDone }) {
       if (key.upArrow) setCursor((c) => (c + menu.length - 1) % menu.length);
       if (key.downArrow) setCursor((c) => (c + 1) % menu.length);
       if (key.return) {
-        if (cursor === 2) { exit(); onDone?.(); }
+        if (cursor === 3) { exit(); onDone?.(); }
+        else if (cursor === 2) setScreen('virus-scanning');
         else setScreen('scanning');
       }
     } else if (screen === 'pick') {
@@ -72,6 +83,9 @@ export function App({ onDone }) {
       };
       if (input === 's' || input === 'y') next(true);
       if (input === 'n' || key.escape) next(false);
+    } else if (screen === 'virus-done') {
+      if (key.return || key.escape) setScreen('menu');
+      if (input === 'q') { exit(); onDone?.(); }
     } else if (screen === 'done') {
       if (key.return || input === 'q') { exit(); onDone?.(); }
     }
@@ -81,6 +95,23 @@ export function App({ onDone }) {
     menu.map((m, i) => h(Text, { key: m, color: i === cursor ? lime : undefined, bold: i === cursor },
       `${i === cursor ? '›' : ' '} ${m}`)),
     h(Text, { color: 'gray' }, '\n↑↓ navegar · Enter escolher · q sair'));
+
+  if (screen === 'virus-scanning') return h(Box, { flexDirection: 'column' }, h(Header),
+    h(Text, null, `Buscando vírus${'.'.repeat(dots)}`, h(Text, { color: 'gray' }, '  (ClamAV + heurísticas — só reporta, nada é apagado)')));
+
+  if (screen === 'virus-done') {
+    if (!virus) return h(Box, { flexDirection: 'column' }, h(Header),
+      h(Text, { color: 'red' }, '✗ A varredura de vírus falhou.'),
+      h(Text, { color: 'gray' }, 'Enter volta'));
+    return h(Box, { flexDirection: 'column' }, h(Header),
+      h(Text, { bold: true }, virus.clean ? '✓ Nenhum sinal de vírus encontrado.' : `🛑 ${virus.findings.length} achado(s) — nada foi apagado:`),
+      h(Text, { color: 'gray' }, virus.clamav.available ? 'ClamAV usado na varredura.' : 'ClamAV não instalado — só heurísticas (sudo apt install clamav).'),
+      virus.findings.slice(0, 12).map((f) => h(Box, { key: f.path + f.reason, flexDirection: 'column' },
+        h(Text, { color: f.severity === 'alta' ? 'red' : 'yellow' }, `${f.severity === 'alta' ? '🛑' : '⚠'} [${f.severity}] ${f.path}`),
+        h(Text, { color: 'gray' }, `    ${f.reason}`))),
+      virus.findings.length > 12 ? h(Text, { color: 'gray' }, `… e mais ${virus.findings.length - 12} (rode gavt virus pra lista completa)`) : null,
+      h(Text, { color: 'gray' }, '\nConfira a origem de cada um. Enter volta · q sai'));
+  }
 
   if (screen === 'scanning') return h(Box, { flexDirection: 'column' }, h(Header),
     h(Text, null, `Varrendo${'.'.repeat(dots)}`, h(Text, { color: 'gray' }, '  (só olhando — nada é apagado)')));

@@ -238,7 +238,7 @@ export function scan({ home = os.homedir(), platform = process.platform, categor
 
 // Apaga SOMENTE itens do plano, revalidando cada um na hora.
 // Sem `confirm: true` não apaga nada — é o OK explícito.
-export function execute(plan, { confirm = false, home = os.homedir(), categories = null } = {}) {
+export function execute(plan, { confirm = false, home = os.homedir(), categories = null, tmpDir = os.tmpdir() } = {}) {
   if (!confirm) return { deleted: [], skipped: plan.items.map((i) => ({ ...i, why: 'sem confirmação (dry-run)' })), freed: 0 };
   const deleted = [], skipped = [];
   let freed = 0;
@@ -247,9 +247,18 @@ export function execute(plan, { confirm = false, home = os.homedir(), categories
     const st = lstatSafe(it.path);
     if (!st) { skipped.push({ ...it, why: 'já não existe' }); continue; }
     if (st.isSymbolicLink()) { skipped.push({ ...it, why: 'symlink — não mexo' }); continue; }
-    const allow = [path.join(home, 'Downloads'), path.join(home, 'Pictures'), path.join(home, 'Imagens')];
-    if (isProtected(it.path, { home, allowFileRoots: allow }) && it.category !== 'temp') {
-      skipped.push({ ...it, why: 'caminho protegido' }); continue;
+    // temp só é liberado DENTRO do tmpDir — categoria forjada não fura a proteção.
+    if (it.category === 'temp') {
+      if (!isUnder(path.resolve(it.path), path.resolve(tmpDir)) || SENSITIVE_NAME.test(it.path)
+        || isProtected(it.path, { home })) {
+        skipped.push({ ...it, why: 'temp fora da pasta temporária — recusado' }); continue;
+      }
+    } else {
+      const allow = (it.category === 'downloads' || it.category === 'images')
+        ? [path.join(home, 'Downloads'), path.join(home, 'Pictures'), path.join(home, 'Imagens')] : [];
+      if (isProtected(it.path, { home, allowFileRoots: allow })) {
+        skipped.push({ ...it, why: 'caminho protegido' }); continue;
+      }
     }
     try {
       fs.rmSync(it.path, { recursive: true, force: false });

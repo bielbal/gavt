@@ -1,6 +1,6 @@
 {
   "name": "gavt",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Limpe o PC com segurança — dry-run primeiro, nada sem o seu OK.",
   "type": "module",
   "bin": { "gavt": "bin/gavt.js" },
